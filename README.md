@@ -41,6 +41,9 @@ Changes against upstream:
   fatal; a missing `/Kids` or `/Type`, a node that is not a dictionary, and an indirect `/Kids` are
   reported or resolved instead of panicking, and a cycle or a tree nested more than 64 levels deep
   is reported instead of overflowing the stack.
+- Values: an array or dictionary nested more than 1000 levels deep is reported instead of
+  overflowing the stack, runs of comments are skipped without recursion, and hex strings and
+  tokens are read in time proportional to their length.
 - Damaged input: a `startxref` candidate is used only if it really points at a cross-reference
   section, field widths are limited to 8 bytes, and the entry count is taken from the decoded data.
 - Encrypted PDFs (`/Encrypt`, including owner-password-only permission protection) are rejected with
@@ -62,12 +65,12 @@ Changes against upstream:
 ### Using this fork
 
 The module path stays `github.com/phpdave11/gofpdi` so that a `replace` directive works. Tags
-`v1.0.16` and later are cut in this repository (the newest one is `v1.0.28`):
+`v1.0.16` and later are cut in this repository (the newest one is `v1.0.29`):
 
 ```
 require github.com/phpdave11/gofpdi v1.0.15
 
-replace github.com/phpdave11/gofpdi => github.com/TychyInc/gofpdi v1.0.28
+replace github.com/phpdave11/gofpdi => github.com/TychyInc/gofpdi v1.0.29
 ```
 
 Because of that module path, `go get github.com/TychyInc/gofpdi` on its own fails with "module
