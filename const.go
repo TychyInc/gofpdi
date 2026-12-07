@@ -22,3 +22,10 @@ const (
 // which is a fatal error that recover() cannot catch. 64 levels is far more
 // than any real document uses.
 const maxPageTreeDepth = 64
+
+// maxValueNesting limits how deep arrays and dictionaries may be nested inside
+// one value. Each level is one recursive call of readValue, so a value such as
+// "[[[[..." a few million levels deep overflows the goroutine stack, which is
+// a fatal error that recover() cannot catch. Real documents nest a few dozen
+// levels at most.
+const maxValueNesting = 1000

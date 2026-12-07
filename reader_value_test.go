@@ -354,3 +354,74 @@ func TestReadTokenRejectsLoneHexStart(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 }
+
+// A value nested deeper than maxValueNesting is refused instead of recursing
+// until the goroutine stack overflows. The message names the limit once: it is
+// not wrapped again at every level on the way out.
+func TestReadValueRefusesDeepNesting(t *testing.T) {
+	cases := map[string][2]string{
+		"array":      {"[", "]"},
+		"dictionary": {"<< /A ", " >>"},
+	}
+	for name, pair := range cases {
+		t.Run(name, func(t *testing.T) {
+			read := func(depth int) (*PdfReader, error) {
+				input := strings.Repeat(pair[0], depth) + "0" + strings.Repeat(pair[1], depth)
+				reader := &PdfReader{}
+				r := bufio.NewReader(strings.NewReader(input))
+				token, err := reader.readToken(r)
+				if err != nil {
+					t.Fatalf("failed to read token: %v", err)
+				}
+				_, err = reader.readValue(r, token)
+				return reader, err
+			}
+
+			if _, err := read(maxValueNesting - 1); err != nil {
+				t.Fatalf("a value within the limit was refused: %v", err)
+			}
+
+			reader, err := read(maxValueNesting + 1)
+			if err == nil {
+				t.Fatal("a value nested past the limit was accepted")
+			}
+			if len(err.Error()) > 200 {
+				t.Errorf("the error grew with the depth: %d bytes", len(err.Error()))
+			}
+			if reader.valueNesting != 0 {
+				t.Errorf("valueNesting = %d after the call, want 0", reader.valueNesting)
+			}
+		})
+	}
+}
+
+// Comments are skipped without recursion, so a run of them cannot use up the
+// goroutine stack.
+func TestReadTokenSkipsManyComments(t *testing.T) {
+	input := strings.Repeat("%\n", 1_000_000) + "/Name"
+	reader := &PdfReader{}
+
+	token, err := reader.readToken(bufio.NewReader(strings.NewReader(input)))
+	if err != nil {
+		t.Fatalf("failed to read token: %v", err)
+	}
+	if token != "/Name" {
+		t.Errorf("token = %q, want /Name", token)
+	}
+}
+
+// A long hex string or name is read in time proportional to its length.
+// Appending byte by byte took 89 seconds for 1.6 MB.
+func TestReadValueReadsLongStringsInLinearTime(t *testing.T) {
+	const length = 4 << 20
+
+	hex := parseValue(t, "<"+strings.Repeat("A", length)+">")
+	if hex.Type != PDF_TYPE_HEX || len(hex.String) != length {
+		t.Errorf("hex string: type %d, %d bytes, want %d bytes", hex.Type, len(hex.String), length)
+	}
+
+	name := parseValue(t, "/"+strings.Repeat("A", length))
+	if len(name.Token) != length+1 {
+		t.Errorf("name token: %d bytes, want %d", len(name.Token), length+1)
+	}
+}

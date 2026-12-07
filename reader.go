@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/pkg/errors"
 )
@@ -26,11 +27,13 @@ type PdfReader struct {
 	// same revision as the classic table (/XRefStm in a hybrid-reference file)
 	// to replace the free entries the table records for compressed objects.
 	overrideFreeEntries bool
-	f                   io.ReadSeeker
-	nBytes              int64
-	sourceFile          string
-	alreadyRead         bool
-	pageCount           int
+	// valueNesting counts the readValue calls that are in progress.
+	valueNesting int
+	f            io.ReadSeeker
+	nBytes       int64
+	sourceFile   string
+	alreadyRead  bool
+	pageCount    int
 }
 
 func NewPdfReaderFromStream(sourceFile string, rs io.ReadSeeker) (*PdfReader, error) {
@@ -182,6 +185,7 @@ func (this *PdfReader) skipStreamWhitespace(r *bufio.Reader) error {
 // Read a token
 func (this *PdfReader) readToken(r *bufio.Reader) (string, error) {
 	var err error
+	var b byte
 
 	// If there is a token available on the stack, pop it out and return it.
 	if len(this.stack) > 0 {
@@ -190,17 +194,29 @@ func (this *PdfReader) readToken(r *bufio.Reader) (string, error) {
 		return popped, nil
 	}
 
-	err = this.skipWhitespace(r)
-	if err != nil {
-		return "", errors.Wrap(err, "Failed to skip whitespace")
-	}
-
-	b, err := r.ReadByte()
-	if err != nil {
-		if err == io.EOF {
-			return "", nil
+	// Comments are skipped in a loop: recursing once per comment overflows the
+	// goroutine stack on a file that is millions of comment lines long.
+	for {
+		err = this.skipWhitespace(r)
+		if err != nil {
+			return "", errors.Wrap(err, "Failed to skip whitespace")
 		}
-		return "", errors.Wrap(err, "Failed to read byte")
+
+		b, err = r.ReadByte()
+		if err != nil {
+			if err == io.EOF {
+				return "", nil
+			}
+			return "", errors.Wrap(err, "Failed to read byte")
+		}
+		if b != '%' {
+			break
+		}
+
+		err = this.skipComments(r)
+		if err != nil {
+			return "", errors.Wrap(err, "Failed to skip comments")
+		}
 	}
 
 	switch b {
@@ -222,17 +238,11 @@ func (this *PdfReader) readToken(r *bufio.Reader) (string, error) {
 			return string(b), nil
 		}
 
-	case '%':
-		err = this.skipComments(r)
-		if err != nil {
-			return "", errors.Wrap(err, "Failed to skip comments")
-		}
-		return this.readToken(r)
-
 	default:
-		// FIXME this may not be performant to create new strings for each byte
-		// Is it probably better to create a buffer and then convert to a string at the end.
-		str := string(b)
+		// Appending to a string copies it for every byte, which takes hours on
+		// a token of a few megabytes.
+		var str strings.Builder
+		str.WriteByte(b)
 
 	loop:
 		for {
@@ -250,17 +260,27 @@ func (this *PdfReader) readToken(r *bufio.Reader) (string, error) {
 				r.UnreadByte()
 				break loop
 			default:
-				str += string(b)
+				str.WriteByte(b)
 			}
 		}
-		return str, nil
+		return str.String(), nil
 	}
 }
+
+// errValueNesting is returned unwrapped through the recursion, so the message
+// does not grow by one prefix per level.
+var errValueNesting = errors.Errorf("Value is nested more than %d levels deep", maxValueNesting)
 
 // Read a value based on a token
 func (this *PdfReader) readValue(r *bufio.Reader, t string) (*PdfValue, error) {
 	var err error
 	var b byte
+
+	this.valueNesting++
+	defer func() { this.valueNesting-- }()
+	if this.valueNesting > maxValueNesting {
+		return nil, errValueNesting
+	}
 
 	result := &PdfValue{}
 	result.Type = -1
@@ -273,21 +293,21 @@ func (this *PdfReader) readValue(r *bufio.Reader, t string) (*PdfValue, error) {
 		// This is a hex string
 
 		// Read bytes until '>' is found
-		var s string
+		var s strings.Builder
 		for {
 			b, err = r.ReadByte()
 			if err != nil {
 				return nil, errors.Wrap(err, "Failed to read byte")
 			}
 			if b != '>' {
-				s += string(b)
+				s.WriteByte(b)
 			} else {
 				break
 			}
 		}
 
 		result.Type = PDF_TYPE_HEX
-		result.String = s
+		result.String = s.String()
 
 	case "<<":
 		// This is a dictionary
@@ -313,6 +333,9 @@ func (this *PdfReader) readValue(r *bufio.Reader, t string) (*PdfValue, error) {
 			}
 
 			value, err := this.readValue(r, newKey)
+			if err == errValueNesting {
+				return nil, err
+			}
 			if err != nil {
 				return nil, errors.Wrap(err, "Failed to read value for token: "+newKey)
 			}
@@ -355,6 +378,9 @@ func (this *PdfReader) readValue(r *bufio.Reader, t string) (*PdfValue, error) {
 			}
 
 			value, err := this.readValue(r, key)
+			if err == errValueNesting {
+				return nil, err
+			}
 			if err != nil {
 				return nil, errors.Wrap(err, "Failed to read value for token: "+key)
 			}
